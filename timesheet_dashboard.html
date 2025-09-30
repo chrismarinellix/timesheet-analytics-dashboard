@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Timesheet Analytics Dashboard</title>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Ant Design CSS -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/antd@5.11.5/dist/reset.css">
+
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+
+    <!-- Ant Design -->
+    <script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.10/dayjs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/antd@5.11.5/dist/antd.min.js"></script>
+
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
+
+    <!-- Babel Standalone -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Embedded Data -->
+    <script src="embedded_data.js"></script>
+
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: #f0f2f5;
+        }
+        .chart-container {
+            position: relative;
+            height: 500px;
+            width: 100%;
+        }
+        .comparison-chart-container {
+            position: relative;
+            height: 400px;
+            width: 100%;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+        const { Card, Select, DatePicker, Table, Tag, Space, Row, Col, Statistic, Collapse, Spin, Switch } = antd;
+        const { Option } = Select;
+        const { RangePicker } = DatePicker;
+
+        const App = () => {
+            const [data, setData] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const [selectedMonths, setSelectedMonths] = useState([]);
+            const [selectedProject, setSelectedProject] = useState('all');
+            const [compareEmployees, setCompareEmployees] = useState([]);
+            const [showComments, setShowComments] = useState(true);
+            const chartRef = React.useRef(null);
+            const chartInstance = React.useRef(null);
+            const comparisonChartRefs = React.useRef([]);
+            const comparisonChartInstances = React.useRef([]);
+
+            // Load data
+            useEffect(() => {
+                if (typeof TIMESHEET_DATA !== 'undefined') {
+                    setData(TIMESHEET_DATA);
+                    setLoading(false);
+                } else {
+                    console.error('Data not loaded');
+                    setLoading(false);
+                }
+            }, []);
+
+            // Get unique projects
+            const projects = useMemo(() => {
+                const unique = [...new Set(data.map(d => d.project))];
+                return unique.sort();
+            }, [data]);
+
+            // Process data based on filters
+            const processedData = useMemo(() => {
+                let filtered = [...data];
+
+                // Filter by months (multiple)
+                if (selectedMonths.length > 0) {
+                    filtered = filtered.filter(d => {
+                        const recordMonth = d.date.substring(0, 7);
+                        return selectedMonths.includes(recordMonth);
+                    });
+                }
+
+                // Filter by project
+                if (selectedProject !== 'all') {
+                    filtered = filtered.filter(d => d.project === selectedProject);
+                }
+
+                // Group by employee
+                const grouped = {};
+                filtered.forEach(record => {
+                    if (!grouped[record.employee]) {
+                        grouped[record.employee] = {
+                            employee: record.employee,
+                            hours: 0,
+                            tasks: []
+                        };
+                    }
+                    grouped[record.employee].hours += record.hours;
+                    grouped[record.employee].tasks.push({
+                        date: record.date,
+                        hours: record.hours,
+                        task: record.task,
+                        comments: record.comments,
+                        project: record.project
+                    });
+                });
+
+                return Object.values(grouped).sort((a, b) => b.hours - a.hours);
+            }, [data, selectedMonths, selectedProject]);
+
+            // Get unique employees for filter
+            const employees = useMemo(() => {
+                const unique = [...new Set(data.map(d => d.employee))];
+                return unique.sort();
+            }, [data]);
+
+            // Get available months
+            const months = useMemo(() => {
+                const unique = [...new Set(data.map(d => d.date.substring(0, 7)))];
+                return unique.sort();
+            }, [data]);
+
+            // Get comparison data
+            const comparisonData = useMemo(() => {
+                if (compareEmployees.length === 0) return [];
+
+                return compareEmployees.map(empName => {
+                    const empData = processedData.find(e => e.employee === empName);
+                    return empData || { employee: empName, hours: 0, tasks: [] };
+                });
+            }, [compareEmployees, processedData]);
+
+            // Update main stacked bar chart
+            useEffect(() => {
+                if (!chartRef.current || compareEmployees.length > 0) {
+                    return;
+                }
+
+                // Destroy previous chart
+                if (chartInstance.current) {
+                    chartInstance.current.destroy();
+                    chartInstance.current = null;
+                }
+
+                const ctx = chartRef.current.getContext('2d');
+
+                // Get months from filtered data
+                let filtered = [...data];
+                if (selectedMonths.length > 0) {
+                    filtered = filtered.filter(d => {
+                        const recordMonth = d.date.substring(0, 7);
+                        return selectedMonths.includes(recordMonth);
+                    });
+                }
+                if (selectedProject !== 'all') {
+                    filtered = filtered.filter(d => d.project === selectedProject);
+                }
+
+                if (filtered.length === 0) {
+                    return;
+                }
+
+                // Group by month and activity
+                const monthlyData = {};
+                filtered.forEach(record => {
+                    const month = record.date.substring(0, 7);
+                    if (!monthlyData[month]) {
+                        monthlyData[month] = {};
+                    }
+                    if (!monthlyData[month][record.task]) {
+                        monthlyData[month][record.task] = 0;
+                    }
+                    monthlyData[month][record.task] += record.hours;
+                });
+
+                const monthLabels = Object.keys(monthlyData).sort();
+                const allActivities = [...new Set(filtered.map(d => d.task))].sort();
+
+                // Generate consistent colors for activities
+                const activityColors = {};
+                allActivities.forEach((activity, i) => {
+                    const hue = (i * 360 / allActivities.length) % 360;
+                    activityColors[activity] = `hsla(${hue}, 70%, 60%, 0.8)`;
+                });
+
+                // Create datasets for each activity
+                const datasets = allActivities.map(activity => ({
+                    label: activity,
+                    data: monthLabels.map(month => monthlyData[month][activity] || 0),
+                    backgroundColor: activityColors[activity],
+                    borderColor: activityColors[activity].replace('0.8', '1'),
+                    borderWidth: 1
+                }));
+
+                chartInstance.current = new Chart(ctx, {
+                    type: 'bar',
+                    data: {
+                        labels: monthLabels.map(m => dayjs(m).format('MMM YYYY')),
+                        datasets: datasets
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        interaction: {
+                            mode: 'index',
+                            intersect: false
+                        },
+                        scales: {
+                            x: {
+                                stacked: true,
+                                title: {
+                                    display: true,
+                                    text: 'Month'
+                                }
+                            },
+                            y: {
+                                stacked: true,
+                                beginAtZero: true,
+                                title: {
+                                    display: true,
+                                    text: 'Hours'
+                                }
+                            }
+                        },
+                        plugins: {
+                            legend: {
+                                position: 'right',
+                                labels: {
+                                    font: {
+                                        size: 9
+                                    },
+                                    padding: 5,
+                                    boxWidth: 12
+                                }
+                            },
+                            tooltip: {
+                                callbacks: {
+                                    label: (context) => {
+                                        return `${context.dataset.label}: ${context.parsed.y.toFixed(1)}h`;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                return () => {
+                    if (chartInstance.current) {
+                        chartInstance.current.destroy();
+                        chartInstance.current = null;
+                    }
+                };
+            }, [data, selectedMonths, selectedProject, compareEmployees]);
+
+            // Update comparison charts
+            useEffect(() => {
+                // Clean up old chart instances
+                comparisonChartInstances.current.forEach(chart => {
+                    if (chart) {
+                        chart.destroy();
+                    }
+                });
+                comparisonChartInstances.current = [];
+
+                if (compareEmployees.length > 0 && comparisonData.length > 0) {
+                    // Use setTimeout to ensure DOM is ready
+                    setTimeout(() => {
+                        comparisonData.forEach((empData, idx) => {
+                            const canvas = comparisonChartRefs.current[idx];
+                            if (!canvas || empData.tasks.length === 0) return;
+
+                            const ctx = canvas.getContext('2d');
+
+                            // Group by month and activity for this employee
+                            const monthlyData = {};
+                            empData.tasks.forEach(task => {
+                                const month = task.date.substring(0, 7);
+                                if (!monthlyData[month]) {
+                                    monthlyData[month] = {};
+                                }
+                                if (!monthlyData[month][task.task]) {
+                                    monthlyData[month][task.task] = 0;
+                                }
+                                monthlyData[month][task.task] += task.hours;
+                            });
+
+                            const monthLabels = Object.keys(monthlyData).sort();
+                            const allActivities = [...new Set(empData.tasks.map(t => t.task))].sort();
+
+                            // Generate colors for activities
+                            const activityColors = {};
+                            allActivities.forEach((activity, i) => {
+                                const hue = (i * 360 / allActivities.length) % 360;
+                                activityColors[activity] = `hsla(${hue}, 70%, 60%, 0.8)`;
+                            });
+
+                            // Create datasets for each activity
+                            const datasets = allActivities.map(activity => ({
+                                label: activity,
+                                data: monthLabels.map(month => monthlyData[month][activity] || 0),
+                                backgroundColor: activityColors[activity],
+                                borderColor: activityColors[activity].replace('0.8', '1'),
+                                borderWidth: 1
+                            }));
+
+                            const chart = new Chart(ctx, {
+                                type: 'bar',
+                                data: {
+                                    labels: monthLabels.map(m => dayjs(m).format('MMM YYYY')),
+                                    datasets: datasets
+                                },
+                                options: {
+                                    responsive: true,
+                                    maintainAspectRatio: false,
+                                    interaction: {
+                                        mode: 'index',
+                                        intersect: false
+                                    },
+                                    scales: {
+                                        x: {
+                                            stacked: true,
+                                            title: {
+                                                display: true,
+                                                text: 'Month'
+                                            }
+                                        },
+                                        y: {
+                                            stacked: true,
+                                            beginAtZero: true,
+                                            title: {
+                                                display: true,
+                                                text: 'Hours'
+                                            }
+                                        }
+                                    },
+                                    plugins: {
+                                        legend: {
+                                            position: 'bottom',
+                                            labels: {
+                                                font: {
+                                                    size: 8
+                                                },
+                                                padding: 3,
+                                                boxWidth: 10
+                                            }
+                                        },
+                                        tooltip: {
+                                            callbacks: {
+                                                label: (context) => {
+                                                    return `${context.dataset.label}: ${context.parsed.y.toFixed(1)}h`;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+
+                            comparisonChartInstances.current.push(chart);
+                        });
+                    }, 100);
+                }
+
+                return () => {
+                    comparisonChartInstances.current.forEach(chart => {
+                        if (chart) {
+                            chart.destroy();
+                        }
+                    });
+                    comparisonChartInstances.current = [];
+                };
+            }, [comparisonData, compareEmployees]);
+
+            // Calculate statistics
+            const totalHours = useMemo(() => {
+                return processedData.reduce((sum, d) => sum + d.hours, 0);
+            }, [processedData]);
+
+            // Table columns
+            const columns = [
+                {
+                    title: 'Date',
+                    dataIndex: 'date',
+                    key: 'date',
+                    width: 100,
+                    sorter: (a, b) => a.date.localeCompare(b.date),
+                    defaultSortOrder: 'descend'
+                },
+                {
+                    title: 'Hours',
+                    dataIndex: 'hours',
+                    key: 'hours',
+                    width: 70,
+                    render: (hours) => <Tag color="blue">{hours.toFixed(1)}h</Tag>
+                },
+                {
+                    title: 'Task',
+                    dataIndex: 'task',
+                    key: 'task',
+                    ellipsis: true,
+                    width: showComments ? 200 : undefined
+                }
+            ];
+
+            if (showComments) {
+                columns.push({
+                    title: 'Comments',
+                    dataIndex: 'comments',
+                    key: 'comments',
+                    ellipsis: true,
+                    render: (comments) => comments || <span style={{color: '#999'}}>No comments</span>
+                });
+            }
+
+            if (loading) {
+                return (
+                    <div className="flex items-center justify-center h-screen">
+                        <Spin size="large" />
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen p-6">
+                    <div className="max-w-7xl mx-auto">
+                        {/* Header */}
+                        <div className="mb-6">
+                            <h1 className="text-3xl font-bold text-gray-800 mb-2">Timesheet Analytics Dashboard</h1>
+                            <p className="text-gray-600">Employee hours breakdown and task details</p>
+                        </div>
+
+                        {/* Filters */}
+                        <Card className="mb-6 shadow-sm">
+                            <Row gutter={16}>
+                                <Col span={8}>
+                                    <div className="mb-2 font-semibold text-gray-700">Filter by Project</div>
+                                    <Select
+                                        style={{ width: '100%' }}
+                                        placeholder="Select project"
+                                        value={selectedProject}
+                                        onChange={setSelectedProject}
+                                        showSearch
+                                        filterOption={(input, option) =>
+                                            option.children.toLowerCase().indexOf(input.toLowerCase()) >= 0
+                                        }
+                                    >
+                                        <Option value="all">All Projects</Option>
+                                        {projects.map(proj => (
+                                            <Option key={proj} value={proj}>{proj}</Option>
+                                        ))}
+                                    </Select>
+                                </Col>
+                                <Col span={8}>
+                                    <div className="mb-2 font-semibold text-gray-700">Filter by Month(s)</div>
+                                    <Select
+                                        mode="multiple"
+                                        style={{ width: '100%' }}
+                                        placeholder="Select months (or view all)"
+                                        value={selectedMonths}
+                                        onChange={setSelectedMonths}
+                                        maxTagCount={2}
+                                    >
+                                        {months.map(month => (
+                                            <Option key={month} value={month}>
+                                                {dayjs(month).format('MMMM YYYY')}
+                                            </Option>
+                                        ))}
+                                    </Select>
+                                </Col>
+                                <Col span={8}>
+                                    <div className="mb-2 font-semibold text-gray-700">Compare Employees</div>
+                                    <Select
+                                        mode="multiple"
+                                        style={{ width: '100%' }}
+                                        placeholder="Select employees to compare"
+                                        value={compareEmployees}
+                                        onChange={setCompareEmployees}
+                                        maxTagCount={2}
+                                        showSearch
+                                        filterOption={(input, option) =>
+                                            option.children.toLowerCase().indexOf(input.toLowerCase()) >= 0
+                                        }
+                                    >
+                                        {employees.map(emp => (
+                                            <Option key={emp} value={emp}>{emp}</Option>
+                                        ))}
+                                    </Select>
+                                </Col>
+                            </Row>
+                            <Row gutter={16} className="mt-4">
+                                <Col span={8}>
+                                    <Space>
+                                        <span className="font-semibold text-gray-700">Show Comments:</span>
+                                        <Switch checked={showComments} onChange={setShowComments} />
+                                    </Space>
+                                </Col>
+                            </Row>
+                        </Card>
+
+                        {/* Statistics */}
+                        <Row gutter={16} className="mb-6">
+                            <Col span={8}>
+                                <Card className="shadow-sm">
+                                    <Statistic
+                                        title="Total Hours"
+                                        value={totalHours.toFixed(1)}
+                                        suffix="hours"
+                                        valueStyle={{ color: '#3f8600' }}
+                                    />
+                                </Card>
+                            </Col>
+                            <Col span={8}>
+                                <Card className="shadow-sm">
+                                    <Statistic
+                                        title="Employees"
+                                        value={processedData.length}
+                                        valueStyle={{ color: '#1890ff' }}
+                                    />
+                                </Card>
+                            </Col>
+                            <Col span={8}>
+                                <Card className="shadow-sm">
+                                    <Statistic
+                                        title="Average Hours/Employee"
+                                        value={processedData.length > 0 ? (totalHours / processedData.length).toFixed(1) : 0}
+                                        suffix="hours"
+                                        valueStyle={{ color: '#cf1322' }}
+                                    />
+                                </Card>
+                            </Col>
+                        </Row>
+
+                        {/* Employee Comparison View */}
+                        {compareEmployees.length > 0 ? (
+                            <Card className="mb-6 shadow-sm" title="Employee Comparison">
+                                <Row gutter={16}>
+                                    {comparisonData.map((empData, idx) => (
+                                        <Col key={idx} span={24 / Math.min(compareEmployees.length, 3)} className="mb-4">
+                                            <Card
+                                                type="inner"
+                                                title={
+                                                    <div>
+                                                        <div>{empData.employee}</div>
+                                                        <Tag color="blue">{empData.hours.toFixed(1)} hours</Tag>
+                                                    </div>
+                                                }
+                                            >
+                                                <div className="comparison-chart-container">
+                                                    <canvas ref={el => comparisonChartRefs.current[idx] = el}></canvas>
+                                                </div>
+                                            </Card>
+                                        </Col>
+                                    ))}
+                                </Row>
+
+                                {/* Detailed comparison table */}
+                                <div className="mt-6">
+                                    <h3 className="text-lg font-semibold mb-4">Task Details</h3>
+                                    {comparisonData.map((empData, idx) => (
+                                        <Card key={idx} type="inner" title={empData.employee} className="mb-4">
+                                            <Table
+                                                dataSource={empData.tasks}
+                                                columns={columns}
+                                                pagination={false}
+                                                size="small"
+                                                rowKey={(record, index) => index}
+                                            />
+                                        </Card>
+                                    ))}
+                                </div>
+                            </Card>
+                        ) : (
+                            <>
+                                {/* Stacked Bar Chart */}
+                                <Card className="mb-6 shadow-sm" title="Hours by Month and Activity">
+                                    <div className="chart-container">
+                                        <canvas ref={chartRef}></canvas>
+                                    </div>
+                                </Card>
+
+                                {/* Employee Details */}
+                                <Card className="shadow-sm" title="Employee Task Details">
+                                    <Collapse accordion>
+                                        {processedData.map((emp, idx) => (
+                                            <Collapse.Panel
+                                                header={
+                                                    <div className="flex justify-between items-center">
+                                                        <span className="font-semibold">{emp.employee}</span>
+                                                        <Tag color="blue">{emp.hours.toFixed(1)} hours</Tag>
+                                                    </div>
+                                                }
+                                                key={idx}
+                                            >
+                                                <Table
+                                                    dataSource={emp.tasks}
+                                                    columns={columns}
+                                                    pagination={false}
+                                                    size="small"
+                                                    rowKey={(record, index) => index}
+                                                />
+                                            </Collapse.Panel>
+                                        ))}
+                                    </Collapse>
+                                </Card>
+                            </>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>

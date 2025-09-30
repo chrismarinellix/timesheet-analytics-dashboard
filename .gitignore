@@ -1,0 +1,11 @@
+# Data files
+timesheet_data.json
+PT.xlsx
+~$*.xlsx
+
+# MacOS
+.DS_Store
+
+# Temporary files
+*.tmp
+*.log
