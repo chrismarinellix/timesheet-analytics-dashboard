@@ -51,9 +51,10 @@
 
     <script type="text/babel">
         const { useState, useEffect, useMemo } = React;
-        const { Card, Select, DatePicker, Table, Tag, Space, Row, Col, Statistic, Collapse, Spin, Switch } = antd;
+        const { Card, Select, DatePicker, Table, Tag, Space, Row, Col, Statistic, Collapse, Spin, Switch, Tabs } = antd;
         const { Option } = Select;
         const { RangePicker } = DatePicker;
+        const { TabPane } = Tabs;
 
         const App = () => {
             const [data, setData] = useState([]);
@@ -62,10 +63,20 @@
             const [selectedProject, setSelectedProject] = useState('all');
             const [compareEmployees, setCompareEmployees] = useState([]);
             const [showComments, setShowComments] = useState(true);
+            const [activeTab, setActiveTab] = useState('1');
+            const [favoriteProjects, setFavoriteProjects] = useState(() => {
+                const saved = localStorage.getItem('favoriteProjects');
+                return saved ? JSON.parse(saved) : {};
+            });
+            const [employeesExpanded, setEmployeesExpanded] = useState(false);
             const chartRef = React.useRef(null);
             const chartInstance = React.useRef(null);
             const comparisonChartRefs = React.useRef([]);
             const comparisonChartInstances = React.useRef([]);
+            const chargeChartRef = React.useRef(null);
+            const chargeChartInstance = React.useRef(null);
+            const trendChartRef = React.useRef(null);
+            const trendChartInstance = React.useRef(null);
 
             // Load data
             useEffect(() => {
@@ -77,6 +88,60 @@
                     setLoading(false);
                 }
             }, []);
+
+            // Favorite project management
+            const saveFavorite = () => {
+                if (selectedProject === 'all') {
+                    alert('Please select a specific project to favorite');
+                    return;
+                }
+
+                const favoriteData = {
+                    project: selectedProject,
+                    months: selectedMonths,
+                    employees: compareEmployees
+                };
+
+                const newFavorites = {
+                    ...favoriteProjects,
+                    [selectedProject]: favoriteData
+                };
+
+                setFavoriteProjects(newFavorites);
+                localStorage.setItem('favoriteProjects', JSON.stringify(newFavorites));
+            };
+
+            const removeFavorite = (projectName) => {
+                const newFavorites = { ...favoriteProjects };
+                delete newFavorites[projectName];
+                setFavoriteProjects(newFavorites);
+                localStorage.setItem('favoriteProjects', JSON.stringify(newFavorites));
+            };
+
+            const loadFavorite = (projectName) => {
+                const favorite = favoriteProjects[projectName];
+                if (favorite) {
+                    setSelectedProject(favorite.project);
+                    setSelectedMonths(favorite.months || []);
+                    setCompareEmployees(favorite.employees || []);
+                }
+            };
+
+            // Auto-update favorite when filters change for current project
+            useEffect(() => {
+                if (selectedProject !== 'all' && favoriteProjects[selectedProject]) {
+                    const updatedFavorites = {
+                        ...favoriteProjects,
+                        [selectedProject]: {
+                            project: selectedProject,
+                            months: selectedMonths,
+                            employees: compareEmployees
+                        }
+                    };
+                    setFavoriteProjects(updatedFavorites);
+                    localStorage.setItem('favoriteProjects', JSON.stringify(updatedFavorites));
+                }
+            }, [selectedMonths, compareEmployees]);
 
             // Get unique projects
             const projects = useMemo(() => {
@@ -145,6 +210,102 @@
                     return empData || { employee: empName, hours: 0, tasks: [] };
                 });
             }, [compareEmployees, processedData]);
+
+            // Chargeable/Non-Chargeable Analysis
+            const chargeAnalysisData = useMemo(() => {
+                // Categorize tasks as chargeable or non-chargeable
+                const categorized = {
+                    chargeable: { fixed: [], timeAndExpense: [], other: [] },
+                    nonChargeable: []
+                };
+
+                let filtered = [...data];
+
+                // Apply filters
+                if (selectedMonths.length > 0) {
+                    filtered = filtered.filter(d => {
+                        const recordMonth = d.date.substring(0, 7);
+                        return selectedMonths.includes(recordMonth);
+                    });
+                }
+                if (selectedProject !== 'all') {
+                    filtered = filtered.filter(d => d.project === selectedProject);
+                }
+
+                filtered.forEach(record => {
+                    const taskLower = record.task.toLowerCase();
+
+                    // Check if non-billable
+                    if (taskLower.includes('not billable') || taskLower.includes('non-billable') ||
+                        taskLower.includes('available (not billable)')) {
+                        categorized.nonChargeable.push(record);
+                    }
+                    // Check if Fixed price
+                    else if (taskLower.includes('(fixed)') || taskLower.includes('(fixed price)')) {
+                        categorized.chargeable.fixed.push(record);
+                    }
+                    // Check if Time & Expense
+                    else if (taskLower.includes('(t&e)') || taskLower.includes('t&e')) {
+                        categorized.chargeable.timeAndExpense.push(record);
+                    }
+                    // Everything else is considered chargeable (project work)
+                    else {
+                        categorized.chargeable.other.push(record);
+                    }
+                });
+
+                // Calculate statistics
+                const stats = {
+                    totalHours: filtered.reduce((sum, r) => sum + r.hours, 0),
+                    chargeableHours: {
+                        fixed: categorized.chargeable.fixed.reduce((sum, r) => sum + r.hours, 0),
+                        timeAndExpense: categorized.chargeable.timeAndExpense.reduce((sum, r) => sum + r.hours, 0),
+                        other: categorized.chargeable.other.reduce((sum, r) => sum + r.hours, 0),
+                        total: 0
+                    },
+                    nonChargeableHours: categorized.nonChargeable.reduce((sum, r) => sum + r.hours, 0)
+                };
+
+                stats.chargeableHours.total = stats.chargeableHours.fixed + stats.chargeableHours.timeAndExpense + stats.chargeableHours.other;
+
+                return {
+                    all: filtered,
+                    categorized,
+                    stats
+                };
+            }, [data, selectedMonths, selectedProject]);
+
+            // Monthly trend for chargeable vs non-chargeable
+            const chargeabilityTrend = useMemo(() => {
+                const monthlyData = {};
+
+                data.forEach(record => {
+                    const month = record.date.substring(0, 7);
+                    if (!monthlyData[month]) {
+                        monthlyData[month] = {
+                            chargeable: 0,
+                            nonChargeable: 0
+                        };
+                    }
+
+                    const taskLower = record.task.toLowerCase();
+                    if (taskLower.includes('not billable') || taskLower.includes('non-billable') ||
+                        taskLower.includes('available (not billable)')) {
+                        monthlyData[month].nonChargeable += record.hours;
+                    } else {
+                        monthlyData[month].chargeable += record.hours;
+                    }
+                });
+
+                const sortedMonths = Object.keys(monthlyData).sort().slice(-12); // Last 12 months
+                return sortedMonths.map(month => ({
+                    month,
+                    chargeable: monthlyData[month].chargeable,
+                    nonChargeable: monthlyData[month].nonChargeable,
+                    chargeablePercent: (monthlyData[month].chargeable / (monthlyData[month].chargeable + monthlyData[month].nonChargeable) * 100) || 0,
+                    nonChargeablePercent: (monthlyData[month].nonChargeable / (monthlyData[month].chargeable + monthlyData[month].nonChargeable) * 100) || 0
+                }));
+            }, [data]);
 
             // Update main stacked bar chart
             useEffect(() => {
@@ -386,6 +547,142 @@
                 };
             }, [comparisonData, compareEmployees]);
 
+            // Chargeability trend chart
+            useEffect(() => {
+                if (!trendChartRef.current || activeTab !== '2') return;
+
+                if (trendChartInstance.current) {
+                    trendChartInstance.current.destroy();
+                    trendChartInstance.current = null;
+                }
+
+                const ctx = trendChartRef.current.getContext('2d');
+
+                trendChartInstance.current = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: chargeabilityTrend.map(d => dayjs(d.month).format('MMM YYYY')),
+                        datasets: [
+                            {
+                                label: 'Chargeable %',
+                                data: chargeabilityTrend.map(d => d.chargeablePercent),
+                                borderColor: '#52c41a',
+                                backgroundColor: 'rgba(82, 196, 26, 0.1)',
+                                fill: true,
+                                tension: 0.4
+                            },
+                            {
+                                label: 'Non-Chargeable %',
+                                data: chargeabilityTrend.map(d => d.nonChargeablePercent),
+                                borderColor: '#ff4d4f',
+                                backgroundColor: 'rgba(255, 77, 79, 0.1)',
+                                fill: true,
+                                tension: 0.4
+                            }
+                        ]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {
+                            y: {
+                                beginAtZero: true,
+                                max: 100,
+                                title: {
+                                    display: true,
+                                    text: 'Percentage (%)'
+                                }
+                            }
+                        },
+                        plugins: {
+                            tooltip: {
+                                callbacks: {
+                                    label: (context) => {
+                                        return `${context.dataset.label}: ${context.parsed.y.toFixed(1)}%`;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                return () => {
+                    if (trendChartInstance.current) {
+                        trendChartInstance.current.destroy();
+                        trendChartInstance.current = null;
+                    }
+                };
+            }, [chargeabilityTrend, activeTab]);
+
+            // Chargeable breakdown chart
+            useEffect(() => {
+                if (!chargeChartRef.current || activeTab !== '2') return;
+
+                if (chargeChartInstance.current) {
+                    chargeChartInstance.current.destroy();
+                    chargeChartInstance.current = null;
+                }
+
+                const ctx = chargeChartRef.current.getContext('2d');
+
+                chargeChartInstance.current = new Chart(ctx, {
+                    type: 'bar',
+                    data: {
+                        labels: ['Fixed Price', 'Time & Expense', 'Other Chargeable', 'Non-Chargeable'],
+                        datasets: [{
+                            label: 'Hours',
+                            data: [
+                                chargeAnalysisData.stats.chargeableHours.fixed,
+                                chargeAnalysisData.stats.chargeableHours.timeAndExpense,
+                                chargeAnalysisData.stats.chargeableHours.other,
+                                chargeAnalysisData.stats.nonChargeableHours
+                            ],
+                            backgroundColor: [
+                                '#52c41a',  // Fixed - Green
+                                '#1890ff',  // T&E - Blue
+                                '#faad14',  // Other - Orange
+                                '#ff4d4f'   // Non-chargeable - Red
+                            ],
+                            borderWidth: 1
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {
+                            y: {
+                                beginAtZero: true,
+                                title: {
+                                    display: true,
+                                    text: 'Hours'
+                                }
+                            }
+                        },
+                        plugins: {
+                            legend: {
+                                display: false
+                            },
+                            tooltip: {
+                                callbacks: {
+                                    label: (context) => {
+                                        const total = chargeAnalysisData.stats.totalHours;
+                                        const percentage = (context.parsed.y / total * 100).toFixed(1);
+                                        return `${context.parsed.y.toFixed(1)}h (${percentage}%)`;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                return () => {
+                    if (chargeChartInstance.current) {
+                        chargeChartInstance.current.destroy();
+                        chargeChartInstance.current = null;
+                    }
+                };
+            }, [chargeAnalysisData, activeTab]);
+
             // Calculate statistics
             const totalHours = useMemo(() => {
                 return processedData.reduce((sum, d) => sum + d.hours, 0);
@@ -440,12 +737,56 @@
                     <div className="max-w-7xl mx-auto">
                         {/* Header */}
                         <div className="mb-6">
-                            <h1 className="text-3xl font-bold text-gray-800 mb-2">Timesheet Analytics Dashboard</h1>
-                            <p className="text-gray-600">Employee hours breakdown and task details</p>
+                            <h1 className="text-3xl font-bold text-gray-800 mb-2">Project Transactions Analytics Dashboard</h1>
+                            <p className="text-gray-600">Comprehensive timesheet and chargeability analysis</p>
                         </div>
 
-                        {/* Filters */}
-                        <Card className="mb-6 shadow-sm">
+                        {/* Favorite Projects Bar */}
+                        {Object.keys(favoriteProjects).length > 0 && (
+                            <Card className="mb-6 shadow-sm" style={{ background: '#f0f9ff', borderLeft: '4px solid #1890ff' }}>
+                                <div className="mb-2 font-semibold text-gray-700">⭐ Favorite Projects</div>
+                                <Space wrap size="small">
+                                    {Object.entries(favoriteProjects).map(([projectName, favorite]) => (
+                                        <Tag
+                                            key={projectName}
+                                            color={selectedProject === projectName ? 'blue' : 'default'}
+                                            style={{
+                                                cursor: 'pointer',
+                                                padding: '4px 12px',
+                                                fontSize: '13px',
+                                                marginBottom: '4px'
+                                            }}
+                                            closable
+                                            onClose={(e) => {
+                                                e.preventDefault();
+                                                removeFavorite(projectName);
+                                            }}
+                                            onClick={() => loadFavorite(projectName)}
+                                        >
+                                            <span style={{ fontWeight: selectedProject === projectName ? 'bold' : 'normal' }}>
+                                                {projectName}
+                                            </span>
+                                            {favorite.months?.length > 0 && (
+                                                <span style={{ marginLeft: '6px', opacity: 0.7, fontSize: '11px' }}>
+                                                    ({favorite.months.length} month{favorite.months.length !== 1 ? 's' : ''})
+                                                </span>
+                                            )}
+                                            {favorite.employees?.length > 0 && (
+                                                <span style={{ marginLeft: '4px', opacity: 0.7, fontSize: '11px' }}>
+                                                    ({favorite.employees.length} emp{favorite.employees.length !== 1 ? 's' : ''})
+                                                </span>
+                                            )}
+                                        </Tag>
+                                    ))}
+                                </Space>
+                            </Card>
+                        )}
+
+                        {/* Tabs */}
+                        <Tabs activeKey={activeTab} onChange={setActiveTab} className="mb-6">
+                            <TabPane tab="Timesheet Analytics" key="1">
+                                {/* Filters */}
+                                <Card className="mb-6 shadow-sm">
                             <Row gutter={16}>
                                 <Col span={8}>
                                     <div className="mb-2 font-semibold text-gray-700">Filter by Project</div>
@@ -503,11 +844,30 @@
                                 </Col>
                             </Row>
                             <Row gutter={16} className="mt-4">
-                                <Col span={8}>
+                                <Col span={12}>
                                     <Space>
                                         <span className="font-semibold text-gray-700">Show Comments:</span>
                                         <Switch checked={showComments} onChange={setShowComments} />
                                     </Space>
+                                </Col>
+                                <Col span={12} style={{ textAlign: 'right' }}>
+                                    {selectedProject !== 'all' && (
+                                        <Space>
+                                            {favoriteProjects[selectedProject] ? (
+                                                <Tag color="gold" style={{ padding: '4px 12px', fontSize: '13px' }}>
+                                                    ⭐ Favorited (auto-saving)
+                                                </Tag>
+                                            ) : (
+                                                <button
+                                                    onClick={saveFavorite}
+                                                    className="px-4 py-1 bg-blue-500 text-white rounded hover:bg-blue-600 text-sm font-semibold"
+                                                    style={{ border: 'none', cursor: 'pointer' }}
+                                                >
+                                                    ⭐ Add to Favorites
+                                                </button>
+                                            )}
+                                        </Space>
+                                    )}
                                 </Col>
                             </Row>
                         </Card>
@@ -524,23 +884,54 @@
                                     />
                                 </Card>
                             </Col>
-                            <Col span={8}>
+                            <Col span={16}>
                                 <Card className="shadow-sm">
-                                    <Statistic
-                                        title="Employees"
-                                        value={processedData.length}
-                                        valueStyle={{ color: '#1890ff' }}
-                                    />
-                                </Card>
-                            </Col>
-                            <Col span={8}>
-                                <Card className="shadow-sm">
-                                    <Statistic
-                                        title="Average Hours/Employee"
-                                        value={processedData.length > 0 ? (totalHours / processedData.length).toFixed(1) : 0}
-                                        suffix="hours"
-                                        valueStyle={{ color: '#cf1322' }}
-                                    />
+                                    <div
+                                        style={{
+                                            marginBottom: employeesExpanded ? '8px' : '0',
+                                            fontSize: '14px',
+                                            color: 'rgba(0, 0, 0, 0.45)',
+                                            cursor: 'pointer',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between'
+                                        }}
+                                        onClick={() => setEmployeesExpanded(!employeesExpanded)}
+                                    >
+                                        <span>Employees ({processedData.length})</span>
+                                        <span style={{ fontSize: '12px', color: '#1890ff' }}>
+                                            {employeesExpanded ? '▼ Collapse' : '▶ Expand to select'}
+                                        </span>
+                                    </div>
+                                    {employeesExpanded && (
+                                        <Space wrap size="small">
+                                            {processedData.map((emp) => {
+                                                const isSelected = compareEmployees.includes(emp.employee);
+                                                return (
+                                                    <Tag
+                                                        key={emp.employee}
+                                                        color={isSelected ? 'blue' : 'default'}
+                                                        style={{
+                                                            cursor: 'pointer',
+                                                            padding: '4px 8px',
+                                                            fontSize: '12px',
+                                                            marginBottom: '4px',
+                                                            fontWeight: isSelected ? 'bold' : 'normal'
+                                                        }}
+                                                        onClick={() => {
+                                                            if (isSelected) {
+                                                                setCompareEmployees(compareEmployees.filter(e => e !== emp.employee));
+                                                            } else {
+                                                                setCompareEmployees([...compareEmployees, emp.employee]);
+                                                            }
+                                                        }}
+                                                    >
+                                                        {emp.employee} ({emp.hours.toFixed(0)}h)
+                                                    </Tag>
+                                                );
+                                            })}
+                                        </Space>
+                                    )}
                                 </Card>
                             </Col>
                         </Row>
@@ -619,6 +1010,331 @@
                                 </Card>
                             </>
                         )}
+                            </TabPane>
+
+                            <TabPane tab="Chargeable/Non-Chargeable Analytics" key="2">
+                                {/* Filters */}
+                                <Card className="mb-6 shadow-sm">
+                                    <Row gutter={16}>
+                                        <Col span={8}>
+                                            <div className="mb-2 font-semibold text-gray-700">Filter by Project</div>
+                                            <Select
+                                                style={{ width: '100%' }}
+                                                placeholder="Select project"
+                                                value={selectedProject}
+                                                onChange={setSelectedProject}
+                                                showSearch
+                                                filterOption={(input, option) =>
+                                                    option.children.toLowerCase().indexOf(input.toLowerCase()) >= 0
+                                                }
+                                            >
+                                                <Option value="all">All Projects</Option>
+                                                {projects.map(proj => (
+                                                    <Option key={proj} value={proj}>{proj}</Option>
+                                                ))}
+                                            </Select>
+                                        </Col>
+                                        <Col span={16}>
+                                            <div className="mb-2 font-semibold text-gray-700">Filter by Month(s)</div>
+                                            <Select
+                                                mode="multiple"
+                                                style={{ width: '100%' }}
+                                                placeholder="Select months (or view all)"
+                                                value={selectedMonths}
+                                                onChange={setSelectedMonths}
+                                                maxTagCount={2}
+                                            >
+                                                {months.map(month => (
+                                                    <Option key={month} value={month}>
+                                                        {dayjs(month).format('MMMM YYYY')}
+                                                    </Option>
+                                                ))}
+                                            </Select>
+                                        </Col>
+                                    </Row>
+                                    <Row gutter={16} className="mt-4">
+                                        <Col span={24} style={{ textAlign: 'right' }}>
+                                            {selectedProject !== 'all' && (
+                                                <Space>
+                                                    {favoriteProjects[selectedProject] ? (
+                                                        <Tag color="gold" style={{ padding: '4px 12px', fontSize: '13px' }}>
+                                                            ⭐ Favorited (auto-saving)
+                                                        </Tag>
+                                                    ) : (
+                                                        <button
+                                                            onClick={saveFavorite}
+                                                            className="px-4 py-1 bg-blue-500 text-white rounded hover:bg-blue-600 text-sm font-semibold"
+                                                            style={{ border: 'none', cursor: 'pointer' }}
+                                                        >
+                                                            ⭐ Add to Favorites
+                                                        </button>
+                                                    )}
+                                                </Space>
+                                            )}
+                                        </Col>
+                                    </Row>
+                                </Card>
+
+                                {/* Statistics Row 1 */}
+                                <Row gutter={16} className="mb-6">
+                                    <Col span={6}>
+                                        <Card className="shadow-sm">
+                                            <Statistic
+                                                title="Total Hours"
+                                                value={chargeAnalysisData.stats.totalHours.toFixed(1)}
+                                                suffix="hours"
+                                                valueStyle={{ color: '#1890ff' }}
+                                            />
+                                        </Card>
+                                    </Col>
+                                    <Col span={6}>
+                                        <Card className="shadow-sm">
+                                            <Statistic
+                                                title="Chargeable Hours"
+                                                value={chargeAnalysisData.stats.chargeableHours.total.toFixed(1)}
+                                                suffix={`hours (${(chargeAnalysisData.stats.chargeableHours.total / chargeAnalysisData.stats.totalHours * 100).toFixed(1)}%)`}
+                                                valueStyle={{ color: '#52c41a' }}
+                                            />
+                                        </Card>
+                                    </Col>
+                                    <Col span={6}>
+                                        <Card className="shadow-sm">
+                                            <Statistic
+                                                title="Non-Chargeable Hours"
+                                                value={chargeAnalysisData.stats.nonChargeableHours.toFixed(1)}
+                                                suffix={`hours (${(chargeAnalysisData.stats.nonChargeableHours / chargeAnalysisData.stats.totalHours * 100).toFixed(1)}%)`}
+                                                valueStyle={{ color: '#ff4d4f' }}
+                                            />
+                                        </Card>
+                                    </Col>
+                                    <Col span={6}>
+                                        <Card className="shadow-sm">
+                                            <Statistic
+                                                title="Chargeability Rate"
+                                                value={(chargeAnalysisData.stats.chargeableHours.total / chargeAnalysisData.stats.totalHours * 100).toFixed(1)}
+                                                suffix="%"
+                                                valueStyle={{ color: '#722ed1' }}
+                                            />
+                                        </Card>
+                                    </Col>
+                                </Row>
+
+                                {/* Employees Section */}
+                                <Row gutter={16} className="mb-6">
+                                    <Col span={24}>
+                                        <Card className="shadow-sm">
+                                            <div
+                                                style={{
+                                                    marginBottom: employeesExpanded ? '8px' : '0',
+                                                    fontSize: '14px',
+                                                    color: 'rgba(0, 0, 0, 0.45)',
+                                                    cursor: 'pointer',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'space-between'
+                                                }}
+                                                onClick={() => setEmployeesExpanded(!employeesExpanded)}
+                                            >
+                                                <span>Employees ({processedData.length})</span>
+                                                <span style={{ fontSize: '12px', color: '#1890ff' }}>
+                                                    {employeesExpanded ? '▼ Collapse' : '▶ Expand to select'}
+                                                </span>
+                                            </div>
+                                            {employeesExpanded && (
+                                                <Space wrap size="small">
+                                                    {processedData.map((emp) => {
+                                                        const isSelected = compareEmployees.includes(emp.employee);
+                                                        return (
+                                                            <Tag
+                                                                key={emp.employee}
+                                                                color={isSelected ? 'blue' : 'default'}
+                                                                style={{
+                                                                    cursor: 'pointer',
+                                                                    padding: '4px 8px',
+                                                                    fontSize: '12px',
+                                                                    marginBottom: '4px',
+                                                                    fontWeight: isSelected ? 'bold' : 'normal'
+                                                                }}
+                                                                onClick={() => {
+                                                                    if (isSelected) {
+                                                                        setCompareEmployees(compareEmployees.filter(e => e !== emp.employee));
+                                                                    } else {
+                                                                        setCompareEmployees([...compareEmployees, emp.employee]);
+                                                                    }
+                                                                }}
+                                                            >
+                                                                {emp.employee} ({emp.hours.toFixed(0)}h)
+                                                            </Tag>
+                                                        );
+                                                    })}
+                                                </Space>
+                                            )}
+                                        </Card>
+                                    </Col>
+                                </Row>
+
+                                {/* 12-Month Trend */}
+                                <Card className="mb-6 shadow-sm" title="12-Month Chargeability Trend">
+                                    <div className="chart-container" style={{ height: '300px' }}>
+                                        <canvas ref={trendChartRef}></canvas>
+                                    </div>
+                                </Card>
+
+                                {/* Breakdown Chart */}
+                                <Row gutter={16} className="mb-6">
+                                    <Col span={12}>
+                                        <Card className="shadow-sm" title="Chargeability Breakdown">
+                                            <div className="comparison-chart-container">
+                                                <canvas ref={chargeChartRef}></canvas>
+                                            </div>
+                                        </Card>
+                                    </Col>
+                                    <Col span={12}>
+                                        <Card className="shadow-sm" title="Breakdown Summary">
+                                            <Row gutter={[8, 16]}>
+                                                <Col span={24}>
+                                                    <div style={{ padding: '8px', background: '#f0f9ff', borderLeft: '4px solid #52c41a' }}>
+                                                        <div style={{ fontWeight: 'bold', color: '#52c41a' }}>Fixed Price</div>
+                                                        <div style={{ fontSize: '24px', fontWeight: 'bold' }}>
+                                                            {chargeAnalysisData.stats.chargeableHours.fixed.toFixed(1)}h
+                                                        </div>
+                                                        <div style={{ fontSize: '12px', color: '#666' }}>
+                                                            {(chargeAnalysisData.stats.chargeableHours.fixed / chargeAnalysisData.stats.totalHours * 100).toFixed(1)}% of total
+                                                        </div>
+                                                    </div>
+                                                </Col>
+                                                <Col span={24}>
+                                                    <div style={{ padding: '8px', background: '#f0f9ff', borderLeft: '4px solid #1890ff' }}>
+                                                        <div style={{ fontWeight: 'bold', color: '#1890ff' }}>Time & Expense</div>
+                                                        <div style={{ fontSize: '24px', fontWeight: 'bold' }}>
+                                                            {chargeAnalysisData.stats.chargeableHours.timeAndExpense.toFixed(1)}h
+                                                        </div>
+                                                        <div style={{ fontSize: '12px', color: '#666' }}>
+                                                            {(chargeAnalysisData.stats.chargeableHours.timeAndExpense / chargeAnalysisData.stats.totalHours * 100).toFixed(1)}% of total
+                                                        </div>
+                                                    </div>
+                                                </Col>
+                                                <Col span={24}>
+                                                    <div style={{ padding: '8px', background: '#fffbe6', borderLeft: '4px solid #faad14' }}>
+                                                        <div style={{ fontWeight: 'bold', color: '#faad14' }}>Other Chargeable</div>
+                                                        <div style={{ fontSize: '24px', fontWeight: 'bold' }}>
+                                                            {chargeAnalysisData.stats.chargeableHours.other.toFixed(1)}h
+                                                        </div>
+                                                        <div style={{ fontSize: '12px', color: '#666' }}>
+                                                            {(chargeAnalysisData.stats.chargeableHours.other / chargeAnalysisData.stats.totalHours * 100).toFixed(1)}% of total
+                                                        </div>
+                                                    </div>
+                                                </Col>
+                                                <Col span={24}>
+                                                    <div style={{ padding: '8px', background: '#fff1f0', borderLeft: '4px solid #ff4d4f' }}>
+                                                        <div style={{ fontWeight: 'bold', color: '#ff4d4f' }}>Non-Chargeable</div>
+                                                        <div style={{ fontSize: '24px', fontWeight: 'bold' }}>
+                                                            {chargeAnalysisData.stats.nonChargeableHours.toFixed(1)}h
+                                                        </div>
+                                                        <div style={{ fontSize: '12px', color: '#666' }}>
+                                                            {(chargeAnalysisData.stats.nonChargeableHours / chargeAnalysisData.stats.totalHours * 100).toFixed(1)}% of total
+                                                        </div>
+                                                    </div>
+                                                </Col>
+                                            </Row>
+                                        </Card>
+                                    </Col>
+                                </Row>
+
+                                {/* Detailed Table */}
+                                <Card className="shadow-sm" title="Detailed Breakdown by Task">
+                                    <Table
+                                        dataSource={chargeAnalysisData.all}
+                                        columns={[
+                                            {
+                                                title: 'Date',
+                                                dataIndex: 'date',
+                                                key: 'date',
+                                                width: 100,
+                                                sorter: (a, b) => a.date.localeCompare(b.date),
+                                                defaultSortOrder: 'descend'
+                                            },
+                                            {
+                                                title: 'Employee',
+                                                dataIndex: 'employee',
+                                                key: 'employee',
+                                                width: 150,
+                                                sorter: (a, b) => a.employee.localeCompare(b.employee),
+                                                ellipsis: true
+                                            },
+                                            {
+                                                title: 'Project',
+                                                dataIndex: 'project',
+                                                key: 'project',
+                                                width: 150,
+                                                sorter: (a, b) => a.project.localeCompare(b.project),
+                                                ellipsis: true
+                                            },
+                                            {
+                                                title: 'Hours',
+                                                dataIndex: 'hours',
+                                                key: 'hours',
+                                                width: 70,
+                                                sorter: (a, b) => a.hours - b.hours,
+                                                render: (hours) => <Tag color="blue">{hours.toFixed(1)}h</Tag>
+                                            },
+                                            {
+                                                title: 'Category',
+                                                key: 'category',
+                                                width: 120,
+                                                render: (_, record) => {
+                                                    const taskLower = record.task.toLowerCase();
+                                                    if (taskLower.includes('not billable') || taskLower.includes('non-billable')) {
+                                                        return <Tag color="red">Non-Chargeable</Tag>;
+                                                    } else if (taskLower.includes('(fixed)') || taskLower.includes('(fixed price)')) {
+                                                        return <Tag color="green">Fixed Price</Tag>;
+                                                    } else if (taskLower.includes('(t&e)')) {
+                                                        return <Tag color="blue">T&E</Tag>;
+                                                    } else {
+                                                        return <Tag color="orange">Chargeable</Tag>;
+                                                    }
+                                                },
+                                                filters: [
+                                                    { text: 'Non-Chargeable', value: 'non-chargeable' },
+                                                    { text: 'Fixed Price', value: 'fixed' },
+                                                    { text: 'T&E', value: 'te' },
+                                                    { text: 'Other Chargeable', value: 'other' }
+                                                ],
+                                                onFilter: (value, record) => {
+                                                    const taskLower = record.task.toLowerCase();
+                                                    if (value === 'non-chargeable') {
+                                                        return taskLower.includes('not billable') || taskLower.includes('non-billable');
+                                                    } else if (value === 'fixed') {
+                                                        return taskLower.includes('(fixed)') || taskLower.includes('(fixed price)');
+                                                    } else if (value === 'te') {
+                                                        return taskLower.includes('(t&e)');
+                                                    } else {
+                                                        return !(taskLower.includes('not billable') || taskLower.includes('(fixed)') || taskLower.includes('(t&e)'));
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                title: 'Task',
+                                                dataIndex: 'task',
+                                                key: 'task',
+                                                ellipsis: true
+                                            },
+                                            {
+                                                title: 'Comments',
+                                                dataIndex: 'comments',
+                                                key: 'comments',
+                                                ellipsis: true,
+                                                render: (comments) => comments || <span style={{color: '#999'}}>No comments</span>
+                                            }
+                                        ]}
+                                        pagination={{ pageSize: 50, showSizeChanger: true, pageSizeOptions: ['25', '50', '100', '200'] }}
+                                        size="small"
+                                        rowKey={(record, index) => index}
+                                        scroll={{ x: 1200 }}
+                                    />
+                                </Card>
+                            </TabPane>
+                        </Tabs>
                     </div>
                 </div>
             );
